@@ -66,7 +66,7 @@ export default function BrowserViewport({ screenshot, clickOverlay, onNavigate, 
           <>
             <img
               ref={imgRef}
-              src={`data:image/png;base64,${screenshot.data}`}
+              src={`data:image/jpeg;base64,${screenshot.data}`}
               alt="Browser viewport"
               className="viewport-img"
               onClick={handleImageClick}

@@ -25,6 +25,8 @@ if HARNESS_DIR not in sys.path:
 
 from admin import ensure_daemon  # noqa: E402
 from helpers import (  # noqa: E402
+    cdp,
+    drain_events,
     capture_screenshot,
     click_at_xy,
     goto_url,

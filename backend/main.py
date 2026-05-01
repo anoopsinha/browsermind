@@ -31,6 +31,8 @@ from browser_tools import (
     page_info,
     ensure_daemon,
     _screenshot_b64,
+    cdp,
+    drain_events,
 )
 
 logger = logging.getLogger("browsermind")
@@ -209,42 +211,94 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                 ws_closed.set()
                 break
 
-    # ---------- Screenshot loop ----------
-    async def screenshot_loop():
-        """Periodically capture browser screenshots and push to the frontend viewport.
-
-        We do NOT inject screenshots into the live_request_queue here — doing so
-        would send an image every 2s as a "user" turn, disrupting the Gemini Live
-        audio session and causing connect/disconnect oscillation.
-
-        The agent can call browser_screenshot() as a tool to get a fresh screenshot
-        whenever it needs to verify an action. The viewport still updates live for
-        the human operator.
+    # ---------- Screencast loop ----------
+    async def screencast_loop():
+        """Use CDP Screencast for real-time browser view.
+        
+        We drain events from the daemon, look for Page.screencastFrame,
+        push them to the UI, and acknowledge them so Chrome keeps sending.
         """
+        try:
+            # Explicitly enable Page domain and start screencast
+            await asyncio.get_event_loop().run_in_executor(
+                None, lambda: (
+                    cdp("Page.enable"),
+                    cdp("Page.startScreencast", format="jpeg", quality=75, everyNthFrame=1)
+                )
+            )
+            logger.info("CDP Screencast started")
+        except Exception as e:
+            logger.error(f"Failed to start screencast: {e}")
+            return
+
+        frame_count = 0
+        last_log = time.time()
+        last_manual_capture = 0.0
+
         while not ws_closed.is_set():
             try:
-                await asyncio.sleep(2.0)
-                if ws_closed.is_set():
-                    break
+                now = time.time()
 
-                b64 = await asyncio.get_event_loop().run_in_executor(
-                    None, _screenshot_b64
-                )
-                info = await asyncio.get_event_loop().run_in_executor(
-                    None, page_info
-                )
+                # 1. Mandatory 1-second refresh (Manual fallback)
+                if now - last_manual_capture >= 1.0:
+                    try:
+                        b64 = await asyncio.get_event_loop().run_in_executor(
+                            None, _screenshot_b64
+                        )
+                        ui_queue.put_nowait(json.dumps({
+                            "type": "browser_screenshot",
+                            "data": b64,
+                        }))
+                        last_manual_capture = now
+                        frame_count += 1
+                    except Exception as e:
+                        logger.debug(f"Manual capture failed: {e}")
 
-                # Push to frontend viewport only
-                ui_queue.put_nowait(json.dumps({
-                    "type": "browser_screenshot",
-                    "data": b64,
-                    "url": info.get("url", ""),
-                    "title": info.get("title", ""),
-                }))
+                # 2. Event-driven updates (Screencast)
+                events = await asyncio.get_event_loop().run_in_executor(None, drain_events)
+                
+                latest_frame = None
+                for ev in events:
+                    if ev.get("method") == "Page.screencastFrame":
+                        latest_frame = ev
+                        frame_count += 1
+                        
+                        # Ack every frame immediately so Chrome keeps sending
+                        session_id = ev["params"]["sessionId"]
+                        await asyncio.get_event_loop().run_in_executor(
+                            None, lambda: cdp("Page.screencastFrameAck", sessionId=session_id)
+                        )
+                
+                if latest_frame:
+                    data = latest_frame["params"]["data"]
+                    ui_queue.put_nowait(json.dumps({
+                        "type": "browser_screenshot",
+                        "data": data,
+                    }))
+
+                # Log throughput
+                if now - last_log >= 5.0:
+                    fps = frame_count / (now - last_log)
+                    logger.info(f"[screencast] throughput: {fps:.1f} updates/sec")
+                    frame_count = 0
+                    last_log = now
+                
+                # Sleep briefly
+                await asyncio.sleep(0.05)
 
             except Exception as e:
                 if not ws_closed.is_set():
-                    logger.debug(f"Screenshot loop error: {e}")
+                    logger.debug(f"Screencast loop error: {e}")
+                    await asyncio.sleep(0.5)
+        
+        # Stop screencast on session end
+        try:
+            await asyncio.get_event_loop().run_in_executor(
+                None, lambda: cdp("Page.stopScreencast")
+            )
+            logger.info("CDP Screencast stopped")
+        except Exception:
+            pass
 
     # ---------- Keepalive ----------
     async def ws_keepalive():
@@ -325,19 +379,7 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                                 "tool": "browser_click",
                                 "args": {"x": vx, "y": vy, "reason": "user clicked on viewport"},
                             }))
-                            # Take a fresh screenshot after click
-                            b64 = await asyncio.get_event_loop().run_in_executor(
-                                None, _screenshot_b64
-                            )
-                            info = await asyncio.get_event_loop().run_in_executor(
-                                None, page_info
-                            )
-                            ui_queue.put_nowait(json.dumps({
-                                "type": "browser_screenshot",
-                                "data": b64,
-                                "url": info.get("url", ""),
-                                "title": info.get("title", ""),
-                            }))
+                            # (Manual screenshot removed: screencast handles live updates)
                         except Exception as e:
                             logger.error(f"Viewport click error: {e}")
                         # Also tell the agent what the user did
@@ -416,25 +458,13 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                         "browser_type", "browser_press_key",
                         "browser_scroll", "browser_new_tab",
                     ):
-                        try:
-                            await asyncio.sleep(2.5)
-                            loop = asyncio.get_running_loop()
-                            b64 = await loop.run_in_executor(None, _screenshot_b64)
-                            info = await loop.run_in_executor(None, page_info)
-                            logger.info(f"[screenshot] pushing after {_fn_name}, url={info.get('url', '')}")
-                            ui_queue.put_nowait(json.dumps({
-                                "type": "browser_screenshot",
-                                "data": b64,
-                                "url": info.get("url", ""),
-                                "title": info.get("title", ""),
-                            }))
-                        except Exception as e:
-                            logger.warning(f"[screenshot] post-tool capture failed: {e}")
+                        # (Manual screenshot removed: screencast handles live updates)
+                        pass
 
     # ---------- Run all concurrently ----------
     ui_sender = asyncio.create_task(ui_sender_task())
     keepalive = asyncio.create_task(ws_keepalive())
-    screenshot_task = asyncio.create_task(screenshot_loop())
+    screenshot_task = asyncio.create_task(screencast_loop())
     stream_tasks = []
 
     try:
