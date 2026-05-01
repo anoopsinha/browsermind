@@ -1,44 +1,106 @@
-# BrowserMind
+# BrowserMind 🧠🌐
 
-Voice-controlled browser agent powered by **Gemini 3.1 Flash Live API** + **Google ADK** + **browser-harness**.
+> Voice-controlled browser agent powered by the **Gemini Live API**, **Google ADK**, and **browser-harness**.
+
+Talk to your browser. BrowserMind listens to your voice, sees the live browser viewport, and autonomously navigates, clicks, types, and scrolls — narrating every action out loud.
+
+---
 
 ## Architecture
 
 ```
-User Voice → FastAPI WebSocket → ADK LiveRequestQueue → Gemini Live 3.1
-                                                              ↕
-Browser Screenshots ← browser-harness daemon ← CDP ← Chrome (port 9222)
+User Voice  ──►  FastAPI WebSocket  ──►  ADK LiveRequestQueue  ──►  Gemini Live API
+                                                                          │
+Browser Screenshots ◄── browser-harness daemon ◄── CDP ◄── Chrome :9222  │
+         └──────────────────────────────────────────────────────────────►┘
 ```
 
-- **Frontend**: Vite + React + TypeScript — three-panel UI (transcript | browser viewport | action log)
-- **Backend**: FastAPI with bidi WebSocket streaming via ADK `run_live()`
-- **Browser**: browser-harness daemon connects to Chrome via CDP
+| Layer | Stack |
+|---|---|
+| **Frontend** | Vite + React 19 + TypeScript — three-panel UI (transcript \| browser viewport \| action log) |
+| **Backend** | FastAPI + bidirectional WebSocket streaming via ADK `run_live()` |
+| **Agent** | Google ADK with Gemini Live API (audio + vision) |
+| **Browser** | `browser-harness` daemon connects to Chrome via CDP on port 9222 |
+
+---
 
 ## Prerequisites
 
-1. **Chrome** running with remote debugging enabled:
-   ```bash
-   /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --remote-debugging-port=9222
-   ```
+### 1. Chrome with Remote Debugging
 
-2. **browser-harness** installed and on `$PATH` (must be in `../browser-harness/` relative to this project)
+Launch Chrome with the remote debugging port open:
 
-3. **Gemini API key** in `backend/.env`
+```bash
+/Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome \
+  --remote-debugging-port=9222 \
+  --user-data-dir=/tmp/chrome-debug
+```
 
-## Setup
+> **Tip:** You can also create a shell alias or a launcher script to do this automatically.
 
-### Backend
+### 2. browser-harness daemon
+
+Install and start the `browser-harness` tool (must be running before starting the backend):
+
+```bash
+# Install globally
+npm install -g browser-harness
+
+# Start the daemon (connects to Chrome on port 9222)
+browser-harness
+```
+
+The daemon must be running at `http://localhost:7777` (default).
+
+### 3. UV (Python package manager)
+
+Install `uv` if you don't have it:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+### 4. Node.js & npm
+
+Required for the frontend. Node 18+ recommended.
+
+### 5. Gemini API Key
+
+Get a key from [Google AI Studio](https://aistudio.google.com/apikey).
+
+---
+
+## Setup & Running
+
+### Step 1 — Clone the repo
+
+```bash
+git clone https://github.com/cuppibla/browsermind.git
+cd browsermind
+```
+
+### Step 2 — Backend
 
 ```bash
 cd backend
-cp .env.example .env
-# Edit .env and add your GEMINI_API_KEY
 
-pip install -r requirements.txt
-python main.py
+# Copy the env template and add your API key
+cp .env.example .env
+# Open .env and set:
+#   GOOGLE_API_KEY=your-gemini-api-key
+#   DEMO_AGENT_MODEL=gemini-2.0-flash-live-001   # optional override
+
+# Run the backend with uv (installs dependencies automatically)
+uv run python main.py
 ```
 
-### Frontend
+The backend starts on **`http://localhost:8080`**.
+
+> `uv run` automatically creates a virtual environment and installs all dependencies from `pyproject.toml` on first run — no manual `pip install` needed.
+
+### Step 3 — Frontend
+
+Open a new terminal:
 
 ```bash
 cd frontend
@@ -46,12 +108,93 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000` and click **Start Session**.
+The frontend starts on **`http://localhost:5173`**.
+
+### Step 4 — Start a session
+
+1. Make sure Chrome is running with `--remote-debugging-port=9222`
+2. Make sure `browser-harness` daemon is running
+3. Open `http://localhost:5173`
+4. Click **Start Session** and allow microphone access
+5. Start talking — the agent will respond and control the browser
+
+---
+
+## Environment Variables
+
+Copy `backend/.env.example` to `backend/.env` and fill in your values:
+
+```env
+# Required
+GOOGLE_API_KEY=your-gemini-api-key-here
+
+# Optional — override the default model
+# DEMO_AGENT_MODEL=gemini-2.0-flash-live-001
+```
+
+> ⚠️ **Never commit `.env`** — it is listed in `.gitignore`.
+
+---
+
+## Project Structure
+
+```
+browsermind/
+├── backend/
+│   ├── main.py            # FastAPI app + WebSocket session handler
+│   ├── agent.py           # ADK agent definition + Gemini Live setup
+│   ├── browser_tools.py   # browser-harness tool wrappers (navigate, click, type…)
+│   ├── pyproject.toml     # Python dependencies (used by uv)
+│   ├── requirements.txt   # pip-compatible dependency list
+│   ├── .env.example       # Environment variable template
+│   └── uv.lock            # Locked dependency versions
+└── frontend/
+    ├── src/
+    │   ├── App.tsx                          # Main app shell + session state
+    │   ├── components/
+    │   │   ├── TranscriptPanel.tsx          # Live conversation transcript
+    │   │   ├── BrowserViewport.tsx          # Live browser screenshot stream
+    │   │   ├── ActionLog.tsx                # Agent tool call log
+    │   │   ├── WaveformVisualizer.tsx       # Mic input waveform
+    │   │   └── ErrorToast.tsx              # Error notifications
+    │   ├── hooks/
+    │   │   ├── useBrowserMindWebSocket.ts   # WebSocket session management
+    │   │   ├── useAudioRecorder.ts          # Mic capture + PCM streaming
+    │   │   └── useAudioPlayer.ts            # Agent audio playback
+    │   └── api/
+    │       └── client.ts                    # REST/WS API client
+    ├── public/
+    │   └── pcm-processor.js                 # AudioWorklet for PCM processing
+    ├── package.json
+    └── vite.config.ts
+```
+
+---
 
 ## How It Works
 
-1. You speak into the mic — audio streams to Gemini Live via WebSocket
-2. Gemini sees browser screenshots (injected periodically) and decides actions
-3. Actions execute via browser-harness CDP tools (navigate, click, type, scroll)
-4. After each action, a fresh screenshot is captured and streamed to both the UI and the agent
-5. The agent narrates what it's doing via voice
+1. **You speak** — your mic audio is captured as PCM via an `AudioWorklet` and streamed over WebSocket to the backend
+2. **Backend relays** — the FastAPI server forwards audio chunks into the ADK `LiveRequestQueue`
+3. **Gemini sees + hears** — the agent receives your speech and periodic browser screenshots simultaneously
+4. **Agent acts** — Gemini decides which browser tool to call (`navigate`, `click`, `type`, `scroll`, `screenshot`)
+5. **browser-harness executes** — the CDP daemon performs the action in the live Chrome window
+6. **Screenshot updates** — a fresh screenshot is captured after each action and streamed to both the UI viewport and the agent's vision context
+7. **Agent speaks back** — audio responses are streamed back and played in real time
+
+---
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `Connection refused` on Start Session | Make sure `uv run python main.py` is running on port 8080 |
+| `browser-harness: not connected` | Ensure Chrome launched with `--remote-debugging-port=9222` and `browser-harness` daemon is running |
+| No audio input | Grant microphone permission in the browser; check browser console for `AudioContext` errors |
+| `GOOGLE_API_KEY` not found | Confirm `backend/.env` exists and has the correct key (not the example placeholder) |
+| Blank viewport | Chrome must be open with a visible page; the agent needs an active tab to screenshot |
+
+---
+
+## License
+
+MIT
